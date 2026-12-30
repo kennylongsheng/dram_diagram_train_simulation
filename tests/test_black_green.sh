@@ -33,7 +33,7 @@ def rgb(path, x, y):
 template = folder / 'zz_custom_eye_template_2026Dec30.bmp'
 data, offset, width, height, depth = bmp(template)
 assert (width, height, depth) == (2560, 1280, 24)
-assert set(data[offset:]) == {0}, 'template pixels must all be pure black'
+assert set(data[offset:]) == {0, 34, 68, 190}, 'template guides must be grayscale only'
 for name in ('synthetic_eye_A_2026Dec30.bmp', 'synthetic_eye_B_2026Dec30.bmp'):
     data, offset, width, height, depth = bmp(folder / name)
     assert (width, height, depth) == (128, 64, 24)
@@ -42,5 +42,5 @@ for name in ('synthetic_eye_A_2026Dec30.bmp', 'synthetic_eye_B_2026Dec30.bmp'):
 assert rgb(sample_image, 10, 100) == (0, 0, 0), 'window background must be black'
 assert rgb(sample_image, 776, 416) == (0, 255, 0), 'example pass region must be green'
 assert rgb(template_image, 776, 416) == (0, 0, 0), 'template in window must be black'
-print('pure-black window/template and green-pass examples passed')
+print('pure-black window/normalized template and green-pass examples passed')
 PY

@@ -17,6 +17,8 @@ typedef struct {
     size_t count;
     size_t selected;
     SDL_Texture *texture;
+    SDL_Surface *grid;
+    bool dirty;
     char message[160];
 } EyeFiles;
 
@@ -50,21 +52,56 @@ static int compare_names(const void *a, const void *b) {
     return result ? result : SDL_strcmp(first, second);
 }
 
+/* One surface pixel represents one delay/Vref cell, even for an upscale BMP. */
+static SDL_Surface *make_grid(SDL_Surface *source) {
+    if (!source || source->w % DELAY_COUNT || source->h % VREF_COUNT) return NULL;
+    SDL_Surface *grid = SDL_CreateSurface(DELAY_COUNT, VREF_COUNT, SDL_PIXELFORMAT_RGB24);
+    if (!grid) return NULL;
+    int tile_w = source->w / DELAY_COUNT, tile_h = source->h / VREF_COUNT;
+    for (int row = 0; row < VREF_COUNT; ++row) {
+        for (int col = 0; col < DELAY_COUNT; ++col) {
+            int green = 0;
+            for (int y = row * tile_h; y < (row + 1) * tile_h; ++y) {
+                for (int x = col * tile_w; x < (col + 1) * tile_w; ++x) {
+                    Uint8 r, g, b, a;
+                    if (!SDL_ReadSurfacePixel(source, x, y, &r, &g, &b, &a)) {
+                        SDL_DestroySurface(grid);
+                        return NULL;
+                    }
+                    if (g >= 100 && g >= r + 50 && g >= b + 50) ++green;
+                }
+            }
+            bool pass = green * 2 >= tile_w * tile_h;
+            if (!SDL_WriteSurfacePixel(grid, col, row, 0, pass ? 255 : 0, 0, 255)) {
+                SDL_DestroySurface(grid);
+                return NULL;
+            }
+        }
+    }
+    return grid;
+}
+
 static void load_selected(EyeFiles *eyes, SDL_Renderer *renderer) {
     if (!eyes->count) return;
     char path[1024];
     int length = SDL_snprintf(path, sizeof path, "%s/%s", EYE_DIR,
                               eyes->names[eyes->selected]);
     SDL_Surface *surface = length >= 0 && length < (int)sizeof path ? SDL_LoadBMP(path) : NULL;
-    SDL_Texture *texture = surface ? SDL_CreateTextureFromSurface(renderer, surface) : NULL;
+    SDL_Surface *grid = make_grid(surface);
+    SDL_Texture *texture = grid ? SDL_CreateTextureFromSurface(renderer, grid) : NULL;
     SDL_DestroySurface(surface);
     SDL_DestroyTexture(eyes->texture);
+    SDL_DestroySurface(eyes->grid);
     eyes->texture = texture;
+    eyes->grid = grid;
+    eyes->dirty = false;
     if (texture) {
         SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
         SDL_snprintf(eyes->message, sizeof eyes->message, "%zu/%zu: %.90s",
                      eyes->selected + 1, eyes->count, eyes->names[eyes->selected]);
     } else {
+        SDL_DestroySurface(eyes->grid);
+        eyes->grid = NULL;
         SDL_snprintf(eyes->message, sizeof eyes->message, "Cannot load: %.90s",
                      eyes->names[eyes->selected]);
         fprintf(stderr, "%s: %s\n", eyes->message, SDL_GetError());
@@ -72,6 +109,10 @@ static void load_selected(EyeFiles *eyes, SDL_Renderer *renderer) {
 }
 
 static void scan_files(EyeFiles *eyes, SDL_Renderer *renderer) {
+    if (eyes->dirty) {
+        SDL_snprintf(eyes->message, sizeof eyes->message, "Unsaved edits. Click Save before reloading.");
+        return;
+    }
     char *previous = eyes->count ? SDL_strdup(eyes->names[eyes->selected]) : NULL;
     free_names(eyes);
     bool ok = SDL_EnumerateDirectory(EYE_DIR, collect_bmp, eyes);
@@ -92,7 +133,9 @@ static void scan_files(EyeFiles *eyes, SDL_Renderer *renderer) {
         load_selected(eyes, renderer);
     } else {
         SDL_DestroyTexture(eyes->texture);
+        SDL_DestroySurface(eyes->grid);
         eyes->texture = NULL;
+        eyes->grid = NULL;
         SDL_snprintf(eyes->message, sizeof eyes->message,
                      "No BMP files. Add one to %s/ and press R.", EYE_DIR);
     }
@@ -104,6 +147,78 @@ static void switch_file(EyeFiles *eyes, SDL_Renderer *renderer, int direction) {
     if (direction > 0) eyes->selected = (eyes->selected + 1) % eyes->count;
     else eyes->selected = (eyes->selected + eyes->count - 1) % eyes->count;
     load_selected(eyes, renderer);
+}
+
+static bool save_selected(EyeFiles *eyes) {
+    if (!eyes->count || !eyes->grid || !eyes->dirty) return false;
+    char path[1024], temporary[1100];
+    int n = SDL_snprintf(path, sizeof path, "%s/%s", EYE_DIR, eyes->names[eyes->selected]);
+    if (n < 0 || n >= (int)sizeof path) return false;
+    int m = SDL_snprintf(temporary, sizeof temporary, "%s.edit.%llu.tmp", path,
+                         (unsigned long long)SDL_GetTicksNS());
+    if (m < 0 || m >= (int)sizeof temporary) return false;
+    if (!SDL_SaveBMP(eyes->grid, temporary)) {
+        const char *error = SDL_GetError();
+        char reason[128];
+        SDL_snprintf(reason, sizeof reason, "%.120s", error);
+        SDL_RemovePath(temporary);
+        SDL_SetError("%s", reason);
+        goto failed;
+    }
+    if (!SDL_RenamePath(temporary, path)) {
+        SDL_RemovePath(temporary);
+        goto failed;
+    }
+    SDL_Surface *readback = SDL_LoadBMP(path);
+    bool match = readback && readback->w == DELAY_COUNT && readback->h == VREF_COUNT;
+    for (int y = 0; match && y < VREF_COUNT; ++y) {
+        for (int x = 0; match && x < DELAY_COUNT; ++x) {
+            Uint8 r, g, b, a, rr, gg, bb, aa;
+            match = SDL_ReadSurfacePixel(eyes->grid, x, y, &r, &g, &b, &a) &&
+                    SDL_ReadSurfacePixel(readback, x, y, &rr, &gg, &bb, &aa) &&
+                    r == rr && g == gg && b == bb;
+        }
+    }
+    SDL_DestroySurface(readback);
+    if (!match) goto failed;
+    eyes->dirty = false;
+    SDL_snprintf(eyes->message, sizeof eyes->message, "Saved: %.90s", eyes->names[eyes->selected]);
+    return true;
+failed:
+    SDL_snprintf(eyes->message, sizeof eyes->message, "Save failed: %.90s", SDL_GetError());
+    fprintf(stderr, "%s\n", eyes->message);
+    return false;
+}
+
+static void handle_click(EyeFiles *eyes, SDL_Renderer *renderer, float x, float y,
+                         int width, int height) {
+    if (y >= height - 34 && y < height - 8) {
+        if (x >= width - 318 && x < width - 230) save_selected(eyes);
+        else if (x >= width - 220 && x < width - 132) switch_file(eyes, renderer, -1);
+        else if (x >= width - 122 && x < width - 34) switch_file(eyes, renderer, 1);
+        return;
+    }
+    if (!eyes->grid || !eyes->texture) return;
+    float right = (float)(width - GRID_RIGHT_MARGIN);
+    float bottom = (float)(height - GRID_BOTTOM_MARGIN);
+    if (x < GRID_LEFT || x >= right || y < GRID_TOP || y >= bottom) return;
+    int col = (int)((x - GRID_LEFT) * DELAY_COUNT / (right - GRID_LEFT));
+    int row = (int)((y - GRID_TOP) * VREF_COUNT / (bottom - GRID_TOP));
+    Uint8 r, g, b, a;
+    if (!SDL_ReadSurfacePixel(eyes->grid, col, row, &r, &g, &b, &a)) return;
+    if (!SDL_WriteSurfacePixel(eyes->grid, col, row, 0, g ? 0 : 255, 0, 255)) return;
+    SDL_Texture *updated = SDL_CreateTextureFromSurface(renderer, eyes->grid);
+    if (!updated) {
+        SDL_WriteSurfacePixel(eyes->grid, col, row, 0, g, 0, 255);
+        return;
+    }
+    SDL_SetTextureScaleMode(updated, SDL_SCALEMODE_NEAREST);
+    SDL_DestroyTexture(eyes->texture);
+    eyes->texture = updated;
+    eyes->dirty = true;
+    SDL_snprintf(eyes->message, sizeof eyes->message,
+                 "Unsaved: %.75s | delay %d, Vref %d", eyes->names[eyes->selected],
+                 col, VREF_COUNT - 1 - row);
 }
 
 static void draw_button(SDL_Renderer *renderer, float x, float y, const char *label) {
@@ -132,11 +247,11 @@ static void draw_frame(SDL_Renderer *renderer, const EyeFiles *eyes) {
         SDL_RenderTexture(renderer, eyes->texture, NULL, &area);
     }
     SDL_SetRenderDrawColor(renderer, 225, 232, 240, 255);
-    SDL_RenderDebugText(renderer, left, 8, "Delay tap (X: 0-127)");
+    SDL_RenderDebugText(renderer, left, 8, "| Click: toggle ||| Esc: quit |");
     SDL_RenderDebugText(renderer, 330, 8, eyes->message);
-    SDL_RenderDebugText(renderer, 12, 33, "Vref");
+    SDL_RenderDebugText(renderer, 12, 33, "Vref (Y: 0-63)");
     SDL_RenderDebugText(renderer, left, (float)(height - 24),
-                        "Vref increases upward | Left/Right: switch BMP | R: reload | Esc: quit");
+                        "Delay (X: 0-127)");
 
     for (int i = 0; i <= DELAY_COUNT; ++i) {
         bool major = i % 16 == 0 || i == DELAY_COUNT;
@@ -159,7 +274,8 @@ static void draw_frame(SDL_Renderer *renderer, const EyeFiles *eyes) {
         char label[8];
         SDL_snprintf(label, sizeof label, "%d", i);
         float middle = left + (i + 0.5f) * cell_w;
-        SDL_RenderDebugText(renderer, middle - (float)SDL_strlen(label) * 4, 32, label);
+        SDL_RenderDebugText(renderer, middle - (float)SDL_strlen(label) * 4,
+                            bottom + 7, label);
     }
     for (int vref = 0; vref < VREF_COUNT; ++vref) {
         if (vref % 8 != 0 && vref != VREF_COUNT - 1) continue;
@@ -168,6 +284,7 @@ static void draw_frame(SDL_Renderer *renderer, const EyeFiles *eyes) {
         float middle = top + (VREF_COUNT - 1 - vref + 0.5f) * cell_h;
         SDL_RenderDebugText(renderer, 42, middle - 4, label);
     }
+    draw_button(renderer, (float)(width - 318), (float)(height - 34), "Save");
     draw_button(renderer, (float)(width - 220), (float)(height - 34), "Prev");
     draw_button(renderer, (float)(width - 122), (float)(height - 34), "Next");
 }
@@ -240,12 +357,10 @@ int main(int argc, char **argv) {
                 } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
                            event.button.button == SDL_BUTTON_LEFT) {
                     int width, height;
-                    if (SDL_GetRenderOutputSize(renderer, &width, &height) &&
-                        event.button.y >= height - 34 && event.button.y < height - 8) {
-                        if (event.button.x >= width - 220 && event.button.x < width - 132)
-                            switch_file(&eyes, renderer, -1);
-                        if (event.button.x >= width - 122 && event.button.x < width - 34)
-                            switch_file(&eyes, renderer, 1);
+                    if (SDL_ConvertEventToRenderCoordinates(renderer, &event) &&
+                        SDL_GetRenderOutputSize(renderer, &width, &height)) {
+                        handle_click(&eyes, renderer, event.button.x, event.button.y,
+                                     width, height);
                     }
                 }
             } while (SDL_PollEvent(&event));
@@ -256,6 +371,7 @@ int main(int argc, char **argv) {
         }
     }
     SDL_DestroyTexture(eyes.texture);
+    SDL_DestroySurface(eyes.grid);
     free_names(&eyes);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);

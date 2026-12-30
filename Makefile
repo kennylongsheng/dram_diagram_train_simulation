@@ -15,10 +15,13 @@ bin/grid_window: src/grid_window.c .deps/.ready
 
 test: bin/grid_window
 	sh tests/test_grid_snapshot.sh ./bin/grid_window
+	sh tests/test_delay_bottom.sh
 	sh tests/test_eye_files.sh ./bin/grid_window
 	sh tests/test_black_green.sh
+	python3 -m unittest tests/test_template_axes.py -v
 	python3 -m unittest tests/test_prepare_eye.py -v
 	sh tests/test_pattern1.sh
+	sh tests/test_editor.sh
 	sh tests/test_launchers.sh
 
 clean:
