@@ -3,8 +3,8 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d "${TMPDIR:?}/black-green.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-example=$(/usr/bin/python3 "$root/tests/bmp_index.py" "$root/eye_diagrams" synthetic_eye_A_2026Dec30.bmp)
-template=$(/usr/bin/python3 "$root/tests/bmp_index.py" "$root/eye_diagrams" zz_custom_eye_template_2026Dec30.bmp)
+example=$(/usr/bin/python3 "$root/tests/bmp_index.py" "$root/eye_diagrams" synthetic_eye_A.bmp)
+template=$(/usr/bin/python3 "$root/tests/bmp_index.py" "$root/eye_diagrams" zz_custom_eye_templat.bmp)
 (cd "$root" && SDL_VIDEODRIVER=dummy ./bin/grid_window --snapshot "$tmp/example.png" --index "$example")
 (cd "$root" && SDL_VIDEODRIVER=dummy ./bin/grid_window --snapshot "$tmp/template.png" --index "$template")
 /usr/bin/sips -s format bmp "$tmp/example.png" --out "$tmp/example.bmp" >/dev/null
@@ -30,11 +30,11 @@ def rgb(path, x, y):
     start = offset + row * stride + x * (depth // 8)
     return tuple(data[start:start + 3][::-1])
 
-template = folder / 'zz_custom_eye_template_2026Dec30.bmp'
+template = folder / 'zz_custom_eye_templat.bmp'
 data, offset, width, height, depth = bmp(template)
 assert (width, height, depth) == (2560, 1280, 24)
 assert set(data[offset:]) == {0, 34, 68, 190}, 'template guides must be grayscale only'
-for name in ('synthetic_eye_A_2026Dec30.bmp', 'synthetic_eye_B_2026Dec30.bmp'):
+for name in ('synthetic_eye_A.bmp', 'synthetic_eye_B.bmp'):
     data, offset, width, height, depth = bmp(folder / name)
     assert (width, height, depth) == (128, 64, 24)
     colors = {data[i:i + 3] for i in range(offset, len(data), 3)}

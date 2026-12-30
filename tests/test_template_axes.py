@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TEMPLATE = ROOT / 'eye_diagrams' / 'zz_custom_eye_template_2026Dec30.bmp'
+TEMPLATE = ROOT / 'eye_diagrams' / 'zz_custom_eye_templat.bmp'
 GENERATOR = ROOT / 'tools' / 'create_eye_template.py'
 
 
